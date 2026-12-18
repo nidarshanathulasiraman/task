@@ -1,0 +1,400 @@
+rules_version = '2';
+
+// ============================================================================
+// Assumed Data Model (CareerAI Platform)
+// ============================================================================
+//
+// All user data is strictly scoped under `users/{userId}` and accessible only
+// to the authenticated owner (`request.auth.uid == userId`).
+//
+// Collection: users/{userId}
+// Document ID: userId (Firebase Auth UID)
+// Fields:
+//   - uid: string (required, immutable, must equal userId)
+//   - email: string (required, <= 320 chars)
+//   - displayName: string (required, <= 120 chars)
+//   - photoURL: string | null (optional, <= 2048 chars)
+//   - targetRole: string | null (optional, <= 150 chars)
+//   - experienceLevel: string | null (optional, <= 50 chars)
+//   - skills: list | null (optional, <= 50 items)
+//   - careerGoal: string | null (optional, <= 1000 chars)
+//   - bio: string | null (optional, <= 2000 chars)
+//   - stats: map | null (optional, <= 30 keys)
+//   - createdAt: timestamp | null (optional, immutable once set)
+//   - updatedAt: timestamp | null (optional)
+//
+// Collection: users/{userId}/chats/{chatId}
+// Fields:
+//   - title: string (required, 1..200 chars)
+//   - persona: string (required, enum: mentor | interview_coach | tech_assistant | career_advisor)
+//   - messageCount: int (required, >= 0)
+//   - lastMessage: string | null (optional, <= 1000 chars)
+//   - createdAt: timestamp | null (optional, immutable once set)
+//   - updatedAt: timestamp | null (optional)
+//
+// Collection: users/{userId}/chats/{chatId}/messages/{messageId}
+// Fields:
+//   - role: string (required, enum: user | assistant)
+//   - content: string (required, 1..30000 chars)
+//   - createdAt: timestamp | null (optional, immutable once set)
+//   - timestamp: timestamp | null (optional)
+//
+// Collection: users/{userId}/interviews/{interviewId}
+// Fields:
+//   - role: string (required, <= 150 chars)
+//   - type: string (required, <= 50 chars)
+//   - difficulty: string (required, <= 50 chars)
+//   - status: string (required, enum: in_progress | completed)
+//   - overallScore: number | null (optional, 0..100)
+//   - questions: list | null (optional, <= 50 items)
+//   - answers: list | null (optional, <= 50 items)
+//   - createdAt: timestamp | null (optional, immutable once set)
+//   - updatedAt: timestamp | null (optional)
+//   - completedAt: timestamp | null (optional)
+//
+// Collection: users/{userId}/assessments/{assessmentId}
+// Fields:
+//   - category: string (required, <= 80 chars)
+//   - status: string (required, enum: in_progress | completed)
+//   - score: number | null (optional, >= 0)
+//   - accuracy: number | null (optional, 0..100)
+//   - difficulty: string | null (optional, <= 50 chars)
+//   - questions: list | null (optional, <= 100 items)
+//   - answers: list | null (optional, <= 100 items)
+//   - createdAt: timestamp | null (optional, immutable once set)
+//   - updatedAt: timestamp | null (optional)
+//   - completedAt: timestamp | null (optional)
+//
+// Collection: users/{userId}/resumes/{resumeId}
+// Fields:
+//   - fileName: string (required, <= 255 chars)
+//   - targetRole: string | null (optional, <= 150 chars)
+//   - rawText: string | null (optional, <= 100000 chars)
+//   - fileUrl: string | null (optional, <= 2048 chars)
+//   - storagePath: string | null (optional, <= 500 chars)
+//   - atsScore: number | null (optional, 0..100)
+//   - analysis: map | null (optional, <= 50 keys)
+//   - createdAt: timestamp | null (optional, immutable once set)
+//   - updatedAt: timestamp | null (optional)
+//
+// Collection: users/{userId}/roadmaps/{roadmapId}
+// Fields:
+//   - targetRole: string (required, <= 150 chars)
+//   - progress: number | null (optional, 0..100)
+//   - phases: list | null (optional, <= 30 items)
+//   - experienceLevel: string | null (optional, <= 50 chars)
+//   - title: string | null (optional, <= 200 chars)
+//   - createdAt: timestamp | null (optional, immutable once set)
+//   - updatedAt: timestamp | null (optional)
+//
+// Collection: users/{userId}/recommendations/{recId}
+// Fields:
+//   - title: string | null (optional, <= 200 chars)
+//   - category: string | null (optional, <= 80 chars)
+//   - type: string | null (optional, <= 80 chars)
+//   - description: string | null (optional, <= 5000 chars)
+//   - matchScore: number | null (optional, 0..100)
+//   - createdAt: timestamp | null (optional, immutable once set)
+//   - updatedAt: timestamp | null (optional)
+//
+// ============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ========================================================================
+    // Helper Functions
+    // ========================================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function isValidString(data, field, minLen, maxLen) {
+      return field in data &&
+        data[field] is string &&
+        data[field].size() >= minLen &&
+        data[field].size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string &&
+          data[field].size() >= minLen &&
+          data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is number &&
+          data[field] >= minVal &&
+          data[field] <= maxVal);
+    }
+
+    function isValidOptionalList(data, field, maxSize) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is list && data[field].size() <= maxSize);
+    }
+
+    function isValidOptionalMap(data, field, maxKeys) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is map && data[field].keys().size() <= maxKeys);
+    }
+
+    function isValidOptionalTimestamp(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        data[field] is timestamp;
+    }
+
+    // Preserve createdAt once set; still allows partial updateDoc calls.
+    function isCreatedAtImmutable() {
+      return !('createdAt' in resource.data) ||
+        resource.data.createdAt == null ||
+        (('createdAt' in request.resource.data) &&
+          request.resource.data.createdAt == resource.data.createdAt);
+    }
+
+    // ========================================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ========================================================================
+
+    function isValidUser(data, userId) {
+      return hasOnlyAllowedFields(data, [
+          'uid', 'email', 'displayName', 'photoURL', 'targetRole',
+          'experienceLevel', 'skills', 'careerGoal', 'bio', 'stats',
+          'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(data, ['uid', 'email', 'displayName']) &&
+        data.uid is string &&
+        data.uid == userId &&
+        isValidString(data, 'email', 0, 320) &&
+        isValidString(data, 'displayName', 0, 120) &&
+        isValidOptionalString(data, 'photoURL', 0, 2048) &&
+        isValidOptionalString(data, 'targetRole', 0, 150) &&
+        isValidOptionalString(data, 'experienceLevel', 0, 50) &&
+        isValidOptionalList(data, 'skills', 50) &&
+        isValidOptionalString(data, 'careerGoal', 0, 1000) &&
+        isValidOptionalString(data, 'bio', 0, 2000) &&
+        isValidOptionalMap(data, 'stats', 30) &&
+        isValidOptionalTimestamp(data, 'createdAt') &&
+        isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidChat(data) {
+      return data.keys().size() <= 20 &&
+        hasRequiredFields(data, ['title', 'persona', 'messageCount']) &&
+        isValidString(data, 'title', 1, 200) &&
+        data.persona is string &&
+        data.persona in ['mentor', 'interview_coach', 'tech_assistant', 'career_advisor'] &&
+        data.messageCount is int &&
+        data.messageCount >= 0 &&
+        isValidOptionalString(data, 'lastMessage', 0, 1000) &&
+        isValidOptionalTimestamp(data, 'createdAt') &&
+        isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().size() <= 20 &&
+        hasRequiredFields(data, ['role', 'content']) &&
+        data.role is string &&
+        data.role in ['user', 'assistant'] &&
+        isValidString(data, 'content', 1, 30000) &&
+        isValidOptionalTimestamp(data, 'createdAt') &&
+        isValidOptionalTimestamp(data, 'timestamp');
+    }
+
+    function isValidInterview(data) {
+      return data.keys().size() <= 30 &&
+        hasRequiredFields(data, ['role', 'type', 'difficulty', 'status']) &&
+        isValidString(data, 'role', 0, 150) &&
+        isValidString(data, 'type', 0, 50) &&
+        isValidString(data, 'difficulty', 0, 50) &&
+        data.status is string &&
+        data.status in ['in_progress', 'completed'] &&
+        isValidOptionalNumber(data, 'overallScore', 0, 100) &&
+        isValidOptionalList(data, 'questions', 50) &&
+        isValidOptionalList(data, 'answers', 50) &&
+        isValidOptionalTimestamp(data, 'createdAt') &&
+        isValidOptionalTimestamp(data, 'updatedAt') &&
+        isValidOptionalTimestamp(data, 'completedAt');
+    }
+
+    function isValidAssessment(data) {
+      return data.keys().size() <= 30 &&
+        hasRequiredFields(data, ['category', 'status']) &&
+        isValidString(data, 'category', 0, 80) &&
+        data.status is string &&
+        data.status in ['in_progress', 'completed'] &&
+        (!('score' in data) || data.score == null || (data.score is number && data.score >= 0)) &&
+        isValidOptionalNumber(data, 'accuracy', 0, 100) &&
+        isValidOptionalString(data, 'difficulty', 0, 50) &&
+        isValidOptionalList(data, 'questions', 100) &&
+        isValidOptionalList(data, 'answers', 100) &&
+        isValidOptionalTimestamp(data, 'createdAt') &&
+        isValidOptionalTimestamp(data, 'updatedAt') &&
+        isValidOptionalTimestamp(data, 'completedAt');
+    }
+
+    function isValidResume(data) {
+      return data.keys().size() <= 30 &&
+        hasRequiredFields(data, ['fileName']) &&
+        isValidString(data, 'fileName', 0, 255) &&
+        isValidOptionalString(data, 'targetRole', 0, 150) &&
+        isValidOptionalString(data, 'rawText', 0, 100000) &&
+        isValidOptionalString(data, 'fileUrl', 0, 2048) &&
+        isValidOptionalString(data, 'storagePath', 0, 500) &&
+        isValidOptionalNumber(data, 'atsScore', 0, 100) &&
+        isValidOptionalMap(data, 'analysis', 50) &&
+        isValidOptionalTimestamp(data, 'createdAt') &&
+        isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidRoadmap(data) {
+      return data.keys().size() <= 30 &&
+        hasRequiredFields(data, ['targetRole']) &&
+        isValidString(data, 'targetRole', 0, 150) &&
+        isValidOptionalNumber(data, 'progress', 0, 100) &&
+        isValidOptionalList(data, 'phases', 30) &&
+        isValidOptionalString(data, 'experienceLevel', 0, 50) &&
+        isValidOptionalString(data, 'title', 0, 200) &&
+        isValidOptionalTimestamp(data, 'createdAt') &&
+        isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidRecommendation(data) {
+      return data.keys().size() <= 30 &&
+        isValidOptionalString(data, 'title', 0, 200) &&
+        isValidOptionalString(data, 'category', 0, 80) &&
+        isValidOptionalString(data, 'type', 0, 80) &&
+        isValidOptionalString(data, 'description', 0, 5000) &&
+        isValidOptionalNumber(data, 'matchScore', 0, 100) &&
+        isValidOptionalTimestamp(data, 'createdAt') &&
+        isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    // ========================================================================
+    // Collection Rules
+    // ========================================================================
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+        uidUnchanged() &&
+        isValidUser(request.resource.data, userId);
+      allow update: if isOwner(userId) &&
+        uidNotModified() &&
+        isCreatedAtImmutable() &&
+        isValidUser(request.resource.data, userId);
+      allow delete: if isOwner(userId);
+
+      // AI Chatbot conversations
+      match /chats/{chatId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidChat(request.resource.data);
+        allow update: if isOwner(userId) &&
+          isCreatedAtImmutable() &&
+          isValidChat(request.resource.data);
+        allow delete: if isOwner(userId);
+
+        // Individual chat messages
+        match /messages/{messageId} {
+          allow read: if isOwner(userId);
+          allow create: if isOwner(userId) &&
+            isValidChatMessage(request.resource.data);
+          allow update: if isOwner(userId) &&
+            isCreatedAtImmutable() &&
+            isValidChatMessage(request.resource.data);
+          allow delete: if isOwner(userId);
+        }
+      }
+
+      // Mock interview sessions
+      match /interviews/{interviewId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidInterview(request.resource.data);
+        allow update: if isOwner(userId) &&
+          isCreatedAtImmutable() &&
+          isValidInterview(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      // Aptitude & technical assessments
+      match /assessments/{assessmentId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidAssessment(request.resource.data);
+        allow update: if isOwner(userId) &&
+          isCreatedAtImmutable() &&
+          isValidAssessment(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      // Uploaded resumes and Gemini analyses
+      match /resumes/{resumeId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidResume(request.resource.data);
+        allow update: if isOwner(userId) &&
+          isCreatedAtImmutable() &&
+          isValidResume(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      // Personalized career roadmaps
+      match /roadmaps/{roadmapId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidRoadmap(request.resource.data);
+        allow update: if isOwner(userId) &&
+          isCreatedAtImmutable() &&
+          isValidRoadmap(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      // Personalized career recommendations
+      match /recommendations/{recId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidRecommendation(request.resource.data);
+        allow update: if isOwner(userId) &&
+          isCreatedAtImmutable() &&
+          isValidRecommendation(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // Default deny for all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
